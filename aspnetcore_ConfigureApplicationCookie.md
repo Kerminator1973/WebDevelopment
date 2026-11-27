@@ -130,3 +130,92 @@ Anti-Forgery Token является парой связанных значени
 Значение включается либо в поле запроса, либо в дополнительное поле MIME-заголовка.
 
 Сервер использует первую часть из Cookie и вторую часть из http-запроса и при нарушении криптографической связанности отвергает запрос. Защита рабоает в тех случаях, когда злоумышленник смог скопировать cookie тем, или иным способом и отправить его в поддельном запросе. Поскольку злоумышленник не имеет токене текущей формы (из поля __RequestVerificationToken) и не может его подделать, хищение токена не позволяет получить доступ к пользовательским данным на сервере и выполнить операций от имени пользователя.
+
+## Интеграция в системы Blazor Wasm + ASP.NET Core 8
+
+Первый этап - добавление поля "ExpiredAfter" в MIME-заголовок при вызове любого Endpoint API. Для этого следует поменять серверный "Program.cs":
+
+```csharp
+// Остаток срока действия токена аутентификации — в HTTP-заголовке "ExpiredAfter" (секунды).
+// Оборачиваем существующий OnValidatePrincipal, а не заменяем Events целиком
+// (options.Events = new CookieAuthenticationEvents {...} затёр бы проверку
+// SecurityStampValidator, добавленную AddIdentity, — см. комментарий выше).
+var validatePrincipal = options.Events.OnValidatePrincipal ?? (_ => Task.CompletedTask);
+options.Events.OnValidatePrincipal = async context =>
+{
+    await validatePrincipal(context);
+
+    if (context.Principal is null)
+        return; // SecurityStampValidator отклонил билет — заголовок не имеет смысла
+
+    var expiresUtc = context.Properties.ExpiresUtc;
+    if (expiresUtc is null)
+        return;
+
+    var remaining = expiresUtc.Value - DateTimeOffset.UtcNow;
+
+    // При перевыпуске Ticket-а в конце этого же запроса (sliding expiration
+    // или SecurityStampValidator) клиент фактически получит полный срок жизни.
+    // Сообщаем его, а не "остаток до обновления", иначе клиент разлогинится,
+    // несмотря на обновлённую куку.
+    if (context.ShouldRenew
+        || (options.SlidingExpiration
+            && context.Properties.IssuedUtc is not null
+            && (context.Properties.AllowRefresh ?? true)
+            && remaining <= options.ExpireTimeSpan / 2))
+    {
+        remaining = options.ExpireTimeSpan;
+    }
+
+    var secondsLeft = (int)remaining.TotalSeconds;
+    if (secondsLeft > 0)
+        context.HttpContext.Response.Headers["ExpiredAfter"] = $"{secondsLeft}";
+};
+```
+
+Второй этап - логирование полученного от сервера поля "ExpiredAfter" на клиенте. Interceptor реализуется в отдельном helper-е - ExpiredAfterLoggingHandler:
+
+```csharp
+builder.Services
+    .AddAuthorizationCore()
+    .AddCascadingAuthenticationState()
+    .AddApiAuthorization().Services
+    .AddSingleton<AuthenticationStateProvider, PersistentAuthenticationStateProvider>()
+    .AddSingleton(sp => new HttpClient(new ExceptionHttpClientHandler(
+    new ExpiredAfterLoggingHandler(new HttpClientHandler()),
+```
+
+Реализация "ExpiredAfterLoggingHandler.cs":
+
+```csharp
+namespace ServicePartners.Client;
+
+// Перехватчик ответов: сервер кладёт в заголовок "ExpiredAfter" остаток срока
+// действия токена аутентификации (секунды) — см. OnValidatePrincipal в Program.cs сервера.
+// Значение выводится в Developer Console браузера (Console.WriteLine в WASM идёт в консоль).
+public class ExpiredAfterLoggingHandler(HttpMessageHandler httpMessageHandler) : DelegatingHandler(httpMessageHandler)
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var response = await base.SendAsync(request, cancellationToken);
+
+        if (response.Headers.TryGetValues("ExpiredAfter", out var values))
+        {
+            var raw = values.FirstOrDefault();
+
+            if (int.TryParse(raw, out var seconds) && seconds > 0)
+            {
+                var timeLeft = TimeSpan.FromSeconds(seconds);
+                Console.WriteLine(
+                    $"[ExpiredAfter] Токен истечёт через {seconds} с ({(int)timeLeft.TotalMinutes:D2}:{timeLeft.Seconds:D2})");
+            }
+            else if (!string.IsNullOrEmpty(raw))
+            {
+                Console.WriteLine($"[ExpiredAfter] {raw}");
+            }
+        }
+
+        return response;
+    }
+}
+```
