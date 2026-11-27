@@ -131,7 +131,7 @@ Anti-Forgery Token является парой связанных значени
 
 Сервер использует первую часть из Cookie и вторую часть из http-запроса и при нарушении криптографической связанности отвергает запрос. Защита рабоает в тех случаях, когда злоумышленник смог скопировать cookie тем, или иным способом и отправить его в поддельном запросе. Поскольку злоумышленник не имеет токене текущей формы (из поля __RequestVerificationToken) и не может его подделать, хищение токена не позволяет получить доступ к пользовательским данным на сервере и выполнить операций от имени пользователя.
 
-## Интеграция в системы Blazor Wasm + ASP.NET Core 8
+## Интеграция в систему: Blazor Wasm + ASP.NET Core 8
 
 Первый этап - добавление поля "ExpiredAfter" в MIME-заголовок при вызове любого Endpoint API. Для этого следует поменять серверный "Program.cs":
 
@@ -195,7 +195,10 @@ namespace ServicePartners.Client;
 // Значение выводится в Developer Console браузера (Console.WriteLine в WASM идёт в консоль).
 public class ExpiredAfterLoggingHandler(HttpMessageHandler httpMessageHandler) : DelegatingHandler(httpMessageHandler)
 {
-    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, 
+        CancellationToken cancellationToken
+    )
     {
         var response = await base.SendAsync(request, cancellationToken);
 
@@ -219,3 +222,11 @@ public class ExpiredAfterLoggingHandler(HttpMessageHandler httpMessageHandler) :
     }
 }
 ```
+
+Т.е. схема следующая:
+
+- сервер вычисляет оставшееся время жизни Token-а и добавляет его в "ExpireAfter"
+- клиентское приложение перехватывает обращения к Endpoints API, извлекает "ExpireAfter"
+- клиентское приложение при получении "ExpireAfter" перезапускает таймер истечения аунетификационного токена каждый раз, когда видит в MIME-заголовке поле "ExpireAfter". При аутентификации такое поле прилетает
+- когда таймер срабатывает, код "выбивает" пользователя из сессии
+- если пользователь сам выполняет Logout, то таймер останавливается
