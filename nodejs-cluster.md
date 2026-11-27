@@ -161,7 +161,7 @@ OS-based системы мониторинга: [systemd](https://systemd.io/) �
 
 Container-based runtimes: Kubernetes, Nomad, Docker Swarm.
 
-## Динамическая горизонтальное масштабирование приложений
+## Динамическое горизонтальное масштабирование приложений
 
 Английский термин - **Dynamic horizontal scaling**.
 
