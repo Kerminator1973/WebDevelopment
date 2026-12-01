@@ -308,3 +308,75 @@ private async void HandleButton_Click()
 Описанный выше механизм был реализован в друх разных прилоржениях, на React и Blazor.
 
 Что касается простоты кода, то решение на Blazor показалось более интересным, читаемым и компактным. В частности, в React-приложении пришлось создавать отдельную прослойку для обработки ответов сервера и явным образом отправлять запросы через неё, тогда как в Blazor interceptor доступен "из коробки".
+
+В Blazor цепочка обработчиков ответа сервера в Blazor:
+
+```csharp
+builder.Services
+    //...
+    .AddSingleton(sp => new HttpClient(new ExceptionHttpClientHandler(
+        new ExpiredAfterLoggingHandler(new HttpClientHandler()),
+```
+
+Непосредственно Interceptor выглядит следующим образом:
+
+```csharp
+namespace ServicePartners.Client;
+
+public class ExpiredAfterLoggingHandler(HttpMessageHandler httpMessageHandler) : DelegatingHandler(httpMessageHandler)
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var response = await base.SendAsync(request, cancellationToken);
+
+        if (response.Headers.TryGetValues("ExpiredAfter", out var values))
+        {
+            var raw = values.FirstOrDefault();
+
+            if (int.TryParse(raw, out var seconds) && seconds > 0)
+            {
+                var timeLeft = TimeSpan.FromSeconds(seconds);
+                Console.WriteLine(
+                    $"[ExpiredAfter] Токен истечёт через {seconds} с ({(int)timeLeft.TotalMinutes:D2}:{timeLeft.Seconds:D2})");
+            }
+            else if (!string.IsNullOrEmpty(raw))
+            {
+                Console.WriteLine($"[ExpiredAfter] {raw}");
+            }
+        }
+
+        return response;
+    }
+}
+```
+
+В React-приложении потребовалось создать обёртку apiFetch, которая должна использоваться в каждом вызове:
+
+```js
+export const logoutRequest = async (): Promise<void> => {
+    try {
+        await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+        return;
+    }
+};
+```
+
+```js
+export const apiFetch = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+): Promise<Response> => {
+    const response = await fetch(input, init);
+    const seconds = extractRemainingSeconds(response);
+
+    if (seconds !== null) {
+        console.info(`[auth] RemainingToExpire: ${seconds}s`);
+        sessionRemainingListener?.(seconds);
+    }
+
+    return response;
+};
+```
+
+Кажется, что для React-приложения необходимо делать больше работы, чем для Blazor-клиента.
