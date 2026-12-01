@@ -379,4 +379,4 @@ export const apiFetch = async (
 };
 ```
 
-Кажется, что для React-приложения необходимо делать больше работы, чем для Blazor-клиента.
+Кажется, что для React-приложения необходимо делать больше работы, чем для Blazor-клиента. Больше информации доступно в моей [специализированной статье](https://gitverse.ru/Kerminator1973/ReactSPCD/content/master/docs/auth_token.md).
